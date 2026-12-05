@@ -3,7 +3,7 @@ import { describe, it } from 'node:test'
 
 import { expect } from '../lib/expect.mjs'
 import { parseCopies } from '../lib/version-copies.mjs'
-import { mergedLabels, partFor, plan } from './raise.mjs'
+import { mergedLabels, nextPrerelease, partFor, plan } from './raise.mjs'
 
 const copies = (pkg = '1.4.2', state = '1.4.2') =>
   parseCopies("package.json\nsrc/state.ts VERSION = '([^']+)'").map(copy => ({
@@ -173,5 +173,73 @@ describe('mergedLabels', () => {
 describe('action.yml', () => {
   it('holds no ${{ }} expression: the runner evaluates one in a description and refuses to load the action', () => {
     expect(readFileSync(new URL('./action.yml', import.meta.url), 'utf8')).not.toContain('${{')
+  })
+})
+
+describe('nextPrerelease', () => {
+  const version = '1.4.3'
+  const cases = [
+    ['compares the number as a number', ['v1.4.3-pre.2', 'v1.4.3-pre.9', 'v1.4.3-pre.10'], 11],
+    ['does not count the tags of another version', ['v1.4.2-pre.7', 'v1.5.0-pre.4', 'v1.4.30-pre.3'], 1],
+    ['does not count the tags of another identifier', ['v1.4.3-beta.5', 'v1.4.3-prex.6', 'v1.4.3-pre.1'], 2],
+    ['does not count a tag that is not on the pattern', ['v1.4.3', 'v1.4.3-pre', 'v1.4.3-pre.', 'v1.4.3-pre.x', 'v1.4.3-pre.1.2', 'v1.4.3-pre.01', '1.4.3-pre.8', 'v1.4.3-pre.2-rc'], 1],
+  ]
+  for (const [name, tags, expected] of cases) it(name, () => expect(nextPrerelease({ version, identifier: 'pre', tags })).toBe(expected))
+
+  it('is 1 with no tags, and reads the tag prefix it is given', () => {
+    expect(nextPrerelease({ version, identifier: 'pre', tags: [] })).toBe(1)
+    expect(nextPrerelease({ version, identifier: 'pre', tagPrefix: 'mod-', tags: ['v1.4.3-pre.5', 'mod-1.4.3-pre.2'] })).toBe(3)
+  })
+})
+
+describe('plan in prerelease mode', () => {
+  const tags = ['v1.4.2', 'v1.4.3-pre.1', 'v1.4.3-pre.2']
+
+  it('writes <the raised version>-<identifier>.<n> to every copy, with the number after the highest tag', () => {
+    const result = plan({ changed: ['src/a.ts'], paths: ['src/**'], copies: copies(), prerelease: 'pre', tags })
+    expect(result).toMatchObject({ raised: true, prerelease: true, previous: '1.4.2', version: '1.4.3-pre.3' })
+    expect(result.edits).toEqual([
+      { file: 'package.json', text: '{\n  "name": "x",\n  "version": "1.4.3-pre.3"\n}\n' },
+      { file: 'src/state.ts', text: "export const VERSION = '1.4.3-pre.3'\n" },
+    ])
+  })
+
+  it('is number 1 when no tag names the version, and follows part', () => {
+    expect(plan({ changed: ['a'], paths: ['**'], copies: copies(), prerelease: 'pre', tags: [] }).version).toBe('1.4.3-pre.1')
+    expect(plan({ changed: ['a'], paths: ['**'], part: 'minor', copies: copies(), prerelease: 'pre', tags }).version).toBe('1.5.0-pre.1')
+  })
+
+  it('does not read the release: labels, so a release:minor label changes nothing, not even an unknown one', () => {
+    const base = { changed: ['a'], paths: ['**'], copies: copies(), prerelease: 'pre', tags }
+    expect(plan({ ...base, labels: ['release:minor'] }).version).toBe('1.4.3-pre.3')
+    expect(plan({ ...base, labels: ['release:oops'] }).version).toBe('1.4.3-pre.3')
+  })
+
+  it('raises nothing when the merge changed none of paths, and writes nothing', () => {
+    const result = plan({ changed: ['README.md'], paths: ['src/**'], copies: copies(), prerelease: 'pre', tags })
+    expect(result).toMatchObject({ raised: false, reason: 'The merge changed nothing under src/**: the version stays 1.4.2.' })
+    expect(result.edits).toBe(undefined)
+    expect(result.prerelease).toBe(undefined)
+  })
+
+  it('throws for an identifier that is not a lowercase letter then lowercase letters or digits', () => {
+    for (const bad of ['Pre', '1pre', 'pre-1', 'pre.1', 'pre 1', 'pré'])
+      expect(() => plan({ changed: ['a'], paths: ['**'], copies: copies(), prerelease: bad, tags })).toThrow(`The prerelease identifier "${bad}" must be a lowercase letter followed by lowercase letters or digits.`)
+    expect(plan({ changed: ['a'], paths: ['**'], copies: copies(), prerelease: 'rc2', tags }).version).toBe('1.4.3-rc2.1')
+  })
+
+  it('throws for copies that already hold a prerelease version', () => {
+    expect(() => plan({ changed: ['a'], paths: ['**'], copies: copies('1.4.3-pre.1', '1.4.3-pre.1'), prerelease: 'pre', tags })).toThrow(
+      'The copies already hold the prerelease version 1.4.3-pre.1: a prerelease is made from a released version.',
+    )
+  })
+
+  it('throws when the tags could not be listed, but only when a prerelease is to be written', () => {
+    expect(() => plan({ changed: ['a'], paths: ['**'], copies: copies(), prerelease: 'pre', tags: null })).toThrow("Could not list the repository's tags")
+    expect(plan({ changed: ['README.md'], paths: ['src/**'], copies: copies(), prerelease: 'pre', tags: null }).raised).toBe(false)
+  })
+
+  it('leaves the full release as it was: prerelease false, labels read', () => {
+    expect(plan({ changed: ['a'], paths: ['**'], labels: ['release:minor'], copies: copies() })).toMatchObject({ prerelease: false, version: '1.5.0' })
   })
 })

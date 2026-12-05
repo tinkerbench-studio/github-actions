@@ -1,7 +1,7 @@
 name: Version raise
 description: >-
   After a merge, raises the version in every copy a repository keeps when the merge changed one of the paths you name, so a pull request never has to.
-  Edits the files only: the workflow commits, tags and releases. Needs the repository checked out with the commit before the push (fetch-depth: 0 or 2).
+  Edits the files only: the workflow commits, tags and releases. Needs the repository checked out with the commit before the push (fetch-depth: 0 or 2), and with the tags for prerelease.
 inputs:
   copies:
     description: >-
@@ -34,13 +34,25 @@ inputs:
       A token that can read the repository's pull requests (the workflow's github.token, with pull-requests: read), to read the labels of the pull request
       merged as after when labels is left out. Left out with labels: no label is read and part is raised. When the labels cannot be read the step fails.
     default: ''
+  prerelease:
+    description: >-
+      A prerelease identifier such as pre, lowercase letters and digits starting with a letter. Set, the copies are written as <the version part raises them to>-<identifier>.<n>
+      (n is one more than the highest n among the tags <tag-prefix><that version>-<identifier>.<n>, 1 when there is none) instead of the raised version, and the release: labels
+      are not read. Fails the step, writing nothing, when the identifier is wrong, the copies already hold a prerelease or the tags cannot be listed. Needs the checkout to hold
+      the tags (fetch-tags: true with fetch-depth: 0). Left out, the copies hold the full version.
+    default: ''
+  tag-prefix:
+    description: What a release tag starts with, as in v0.50.44-pre.2; read only with prerelease.
+    default: v
 outputs:
   raised:
     description: true when the copies were raised and written, false otherwise.
+  prerelease:
+    description: true when the copies were written as a prerelease, false otherwise.
   version:
-    description: The raised version; empty when nothing was raised.
+    description: The version written (the prerelease version when prerelease is true); empty when nothing was raised.
   previous:
-    description: The version before the raise; empty when nothing was raised.
+    description: The version the copies held before; empty when nothing was raised.
   reason:
     description: One line saying why the version was or was not raised.
 runs:
