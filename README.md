@@ -10,7 +10,7 @@ The GitHub Actions the tinkerbench-studio repositories share. Each began as a sc
 | [`d1-migrations-apply`](d1-migrations-apply/action.yml) | Applies a D1 database's pending migrations, and waits and applies again when D1 refuses them for load (code 7429) | Yes |
 | [`release-version`](release-version/action.yml) | Says whether a push raised a package's version and no tag names it yet, so a workflow can tag, release and publish it | Yes |
 | [`version-check`](version-check/action.yml) | Fails a pull request that changes a version the repository raises after the merge, so two pull requests cannot take the same next version | Yes |
-| [`version-raise`](version-raise/action.yml) | After a merge that changed the paths you name, raises the version in every copy the repository keeps (the minor or major for a `release:minor` or `release:major` label), for the workflow to commit, tag and release | Yes |
+| [`version-raise`](version-raise/action.yml) | After a merge that changed the paths you name, raises the version in every copy the repository keeps (the minor or major for a `release:minor` or `release:major` label), or with `prerelease` writes `<next version>-<identifier>.<n>`, for the workflow to commit, tag and release | Yes |
 | [`node-install`](node-install/action.yml) | Installs `node_modules` with `npm ci`, or by hard-linking a tree a self-hosted runner already holds | Yes |
 | [`node-install/warm-workerd`](node-install/warm-workerd/action.yml) | Reads workerd's binary through before the tests that start it | Yes |
 
@@ -321,6 +321,42 @@ jobs:
           gh release create "v$VERSION" --target "$(git rev-parse HEAD)" --title "v$VERSION" --generate-notes
 ```
 
+### A prerelease
+
+A repository that holds its releases keeps the last released version on its default branch and marks each merge between releases as a prerelease: a tag such as `v0.50.44-pre.2` on a commit that is not pushed to the branch. With `prerelease: pre` the copies are written as `<the version part raises them to>-pre.<n>` instead, `n` being one more than the highest `n` among the tags `<tag-prefix><that version>-pre.<n>` (compared as a number, so `pre.10` follows `pre.9`; tags of another version or identifier, or not on that pattern, are not counted) and 1 when there is none. The `release:` labels are not read, so every prerelease between two releases has the same base version. The action still only edits the files: the job commits them off the branch, tags and publishes. The checkout needs the tags (`fetch-tags: true` with `fetch-depth: 0`), since the number comes from them.
+
+```yaml
+  prerelease:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@<commit sha>
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - id: raise
+        uses: tinkerbench-studio/github-actions/version-raise@<commit sha>
+        with:
+          copies: package.json
+          paths: /src/**
+          before: ${{ github.event.before }}
+          prerelease: pre
+      - if: steps.raise.outputs.raised == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.raise.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # The commit is never pushed to the branch: only the tag reaches the repository.
+          git commit -am "Prerelease $VERSION"
+          git tag "v$VERSION"
+          git push origin "v$VERSION"
+          gh release create "v$VERSION" --target "$(git rev-parse HEAD)" --title "v$VERSION" --prerelease --generate-notes
+```
+
 | Input | Of | For |
 | --- | --- | --- |
 | `copies` | both | The copies of the version, as above; `package.json` when left out. Every copy must hold the same version, or the step fails naming each |
@@ -330,16 +366,19 @@ jobs:
 | `after` | `version-raise` | The commit after the merge; `HEAD` when left out |
 | `part` | `version-raise` | `patch` (the default), `minor` or `major`. Anything else fails the step. A `release:` label that asks for a larger part raises that one instead |
 | `labels` | `version-raise` | The merged pull request's labels, one a line or comma-separated. `release:minor` and `release:major` raise that part; any other `release:` label fails the step, naming it. Left out, read with `token`, or none |
+| `prerelease` | `version-raise` | A prerelease identifier such as `pre`: a lowercase letter, then lowercase letters or digits. Set, the copies are written as `<the version part raises them to>-<identifier>.<n>` and the `release:` labels are not read (see "A prerelease"). Left out, the copies hold the full version |
+| `tag-prefix` | `version-raise` | What a release tag starts with; `v` when left out. Read only with `prerelease` |
 | `token` | `version-raise` | A token that can read pull requests (`${{ github.token }}` with `pull-requests: read`), to read the labels of the pull request merged as `after` when `labels` is left out. Left out with `labels`: no label is read. When the labels cannot be read the step fails |
 
 | Output | Of | Is |
 | --- | --- | --- |
 | `ok` | `version-check` | `true` when the pull request left the version as it was. The step fails otherwise |
 | `raised` | `version-raise` | `true` when the copies were raised and written |
-| `version`, `previous` | `version-raise` | The raised version and the one before it; empty when nothing was raised |
+| `prerelease` | `version-raise` | `true` when the copies were written as a prerelease, `false` otherwise |
+| `version`, `previous` | `version-raise` | The version written (the prerelease version when `prerelease` is `true`) and the version the copies held before; empty when nothing was raised |
 | `reason` | both | One line saying why |
 
-`version-check` fails when it cannot find the merge base (check out with `fetch-depth: 0`) or cannot read a copy: a check that cannot tell does not pass. A copy the base did not have, or held in a form the pattern does not match, is one the pull request adds, and passes. `version-raise` raises nothing when it cannot list the files the merge changed, and fails when a copy cannot be read, the copies disagree, the version is not `major.minor.patch`, a `release:` label is unknown, or the labels cannot be read. The logic is in [`version-copies.mjs`](lib/version-copies.mjs), [`check.mjs`](version-check/check.mjs) and [`raise.mjs`](version-raise/raise.mjs), which read nothing themselves.
+`version-check` fails when it cannot find the merge base (check out with `fetch-depth: 0`) or cannot read a copy: a check that cannot tell does not pass. A copy the base did not have, or held in a form the pattern does not match, is one the pull request adds, and passes. `version-raise` raises nothing when it cannot list the files the merge changed, and fails when a copy cannot be read, the copies disagree, the version is not `major.minor.patch`, a `release:` label is unknown, or the labels cannot be read; with `prerelease` it also fails, writing nothing, for a wrong identifier, copies that already hold a prerelease, or tags it cannot list. The logic is in [`version-copies.mjs`](lib/version-copies.mjs), [`check.mjs`](version-check/check.mjs) and [`raise.mjs`](version-raise/raise.mjs), which read nothing themselves.
 
 ## Releases
 
