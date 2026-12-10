@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 
 import { expect } from '../lib/expect.mjs'
-import { CACHE, STALE_MS, installNodeModules, npmCommand, protectedRef, pruneStore, stateDifference, storeChoice, storeKey, summary, treeState, warmFiles, warmLine, warmWorkerd, workerdBinaries } from './install.mjs'
+import { CACHE, LAYOUT, STALE_MS, installNodeModules, npmCommand, protectedRef, pruneStore, repositoryFolder, stateDifference, storeChoice, storeKey, summary, treeState, warmFiles, warmLine, warmWorkerd, workerdBinaries } from './install.mjs'
 
 // TCK-1265: the checks job links a prepared node_modules from the runner's store, and runs npm ci when it cannot. These tests use real folders and real hard links.
 
@@ -19,7 +19,7 @@ afterEach(() => {
   for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-const SELF_HOSTED = { RUNNER_ENVIRONMENT: 'self-hosted', NODE_INSTALL_STORE: 'use', RUNNER_NAME: 'runner-1', GITHUB_RUN_ID: '42', GITHUB_JOB: 'checks' }
+const SELF_HOSTED = { RUNNER_ENVIRONMENT: 'self-hosted', NODE_INSTALL_STORE: 'use', GITHUB_REPOSITORY: 'acme/app', RUNNER_NAME: 'runner-1', GITHUB_RUN_ID: '42', GITHUB_JOB: 'checks' }
 const PACKAGE = JSON.stringify({ allowScripts: { 'esbuild@1': true } })
 
 /** A checkout with a lockfile, in a folder of its own. */
@@ -51,7 +51,7 @@ describe('storeChoice', () => {
   const yes = () => true
   it('stores under /ci/cache/node_modules on a self-hosted runner that has a /ci/cache to write to', () => {
     expect(CACHE).toBe('/ci/cache')
-    expect(storeChoice({ env: SELF_HOSTED, writable: yes })).toEqual({ root: '/ci/cache/node_modules', why: null })
+    expect(storeChoice({ env: SELF_HOSTED, writable: yes })).toEqual({ root: '/ci/cache/node_modules/acme/app', why: null })
   })
 
   it('has no store on a GitHub-hosted runner, off CI, or without a /ci/cache that can be written to, and says why', () => {
@@ -63,14 +63,14 @@ describe('storeChoice', () => {
     writeFileSync(join(dir, 'file'), '')
     expect(storeChoice({ env: SELF_HOSTED, cache: join(dir, 'missing') }).root).toBeNull()
     expect(storeChoice({ env: SELF_HOSTED, cache: join(dir, 'file') }).root).toBeNull()
-    expect(storeChoice({ env: SELF_HOSTED, cache: dir }).root).toBe(join(dir, 'node_modules'))
+    expect(storeChoice({ env: SELF_HOSTED, cache: dir }).root).toBe(join(dir, 'node_modules', 'acme/app'))
   })
 })
 
 describe('storeKey', () => {
   const base = { lockfile: 'lock 1', packageJson: PACKAGE, node: 'v22.11.0', platform: 'linux', arch: 'x64' }
   it('names the layout, the platform and the Node version, and is the same for the same lockfile', () => {
-    expect(storeKey(base)).toMatch(/^v1-linux-x64-node22\.11\.0-[0-9a-f]{32}$/)
+    expect(storeKey(base)).toMatch(/^v2-linux-x64-node22\.11\.0-[0-9a-f]{32}$/)
     expect(storeKey({ ...base })).toBe(storeKey(base))
   })
 
@@ -106,8 +106,8 @@ describe('installNodeModules', () => {
     const stored = install(first, cache, { install: run })
     expect(stored).toMatchObject({ how: 'stored', files: 3, changed: null, warnings: [] })
     expect(run.runs).toBe(1)
-    const entry = join(cache, 'node_modules', stored.key)
-    expect(readdirSync(join(cache, 'node_modules'))).toEqual([stored.key])
+    const entry = join(cache, 'node_modules', 'acme/app', stored.key)
+    expect(readdirSync(join(cache, 'node_modules', 'acme/app'))).toEqual([stored.key])
     expect(JSON.parse(readFileSync(join(entry, 'manifest.json'), 'utf8'))).toMatchObject({ key: stored.key, files: 3, bytes: 3, storedBy: 'run 42 (checks) on runner-1' })
 
     const second = checkout()
@@ -125,7 +125,7 @@ describe('installNodeModules', () => {
     const cache = folder()
     const first = checkout()
     const { key } = install(first, cache, { install: npm() })
-    const tree = join(cache, 'node_modules', key, 'node_modules')
+    const tree = join(cache, 'node_modules', 'acme/app', key, 'node_modules')
     expect(mode(join(tree, 'a/index.js')) & 0o222).toBe(0)
     expect(mode(join(tree, 'a/lib/b.js'))).toBe(0o555)
     // The checkout that installed has the same files, so they are read-only there too.
@@ -163,7 +163,7 @@ describe('installNodeModules', () => {
     expect(run.runs).toBe(2)
     expect(result).toMatchObject({ how: 'stored', key })
     expect(readFileSync(join(next, 'node_modules/a/index.js'), 'utf8')).toBe('a')
-    expect(readFileSync(join(cache, 'node_modules', key, 'node_modules/a/index.js'), 'utf8')).toBe('a')
+    expect(readFileSync(join(cache, 'node_modules', 'acme/app', key, 'node_modules/a/index.js'), 'utf8')).toBe('a')
     expect(inode(join(next, 'node_modules/a/index.js'))).not.toBe(inode(join(job, 'node_modules/a/index.js')))
     expect(install(checkout(), cache, { install: run })).toMatchObject({ how: 'linked', changed: [] })
   })
@@ -171,7 +171,7 @@ describe('installNodeModules', () => {
   it('finds a mode change alone, and a file added to or removed from the stored tree', () => {
     const cache = folder()
     const { key } = install(checkout(), cache, { install: npm() })
-    const tree = join(cache, 'node_modules', key, 'node_modules')
+    const tree = join(cache, 'node_modules', 'acme/app', key, 'node_modules')
     chmodSync(join(tree, 'a/index.js'), 0o644)
     writeFileSync(join(tree, 'a/extra.js'), '')
     rmSync(join(tree, 'a/lib/b.js'))
@@ -186,7 +186,7 @@ describe('installNodeModules', () => {
     expect(two).toMatchObject({ how: 'stored', why: 'no tree is stored for this lockfile and Node version' })
     expect(two.key).not.toBe(one.key)
     expect(run.runs).toBe(2)
-    expect(readdirSync(join(cache, 'node_modules')).sort()).toEqual([one.key, two.key].sort())
+    expect(readdirSync(join(cache, 'node_modules', 'acme/app')).sort()).toEqual([one.key, two.key].sort())
   })
 
   it('falls back to npm ci with a warning when the stored tree cannot be linked, and never fails for it', () => {
@@ -214,7 +214,8 @@ describe('installNodeModules', () => {
   it('still installs, with a warning, when the tree cannot be stored, and leaves nothing half-made in the store', () => {
     const cache = folder()
     // The store's folder is a file, so nothing can be made in it.
-    writeFileSync(join(cache, 'node_modules'), '')
+    mkdirSync(join(cache, 'node_modules', 'acme'), { recursive: true })
+    writeFileSync(join(cache, 'node_modules', 'acme/app'), '')
     const run = npm()
     const cwd = checkout()
     const result = install(cwd, cache, { install: run })
@@ -228,7 +229,7 @@ describe('installNodeModules', () => {
     const cache = folder()
     const run = npm()
     const { key } = install(checkout(), cache, { install: run })
-    const entry = join(cache, 'node_modules', key)
+    const entry = join(cache, 'node_modules', 'acme/app', key)
     for (const damage of [() => rmSync(join(entry, 'manifest.json')), () => writeFileSync(join(entry, 'manifest.json'), '{'), () => rmSync(join(entry, 'state.txt'))]) {
       damage()
       const before = run.runs
@@ -239,7 +240,7 @@ describe('installNodeModules', () => {
       expect(run.runs).toBe(before + 1)
       expect(install(checkout(), cache, { install: run })).toMatchObject({ how: 'linked', changed: [], warnings: [] })
     }
-    expect(readdirSync(join(cache, 'node_modules'))).toEqual([key])
+    expect(readdirSync(join(cache, 'node_modules', 'acme/app'))).toEqual([key])
   })
 
   // Jobs run in containers of their own that share the store, so two can have the same process id: a folder named by it would be one job's to remove while the other fills it.
@@ -249,13 +250,13 @@ describe('installNodeModules', () => {
     const lock = checkout()
     const key = storeKey({ lockfile: readFileSync(join(lock, 'package-lock.json')), packageJson: PACKAGE })
     // Another job, with this process's id, is halfway through storing the same key.
-    const other = join(cache, 'node_modules', `.making-${key}-${process.pid}`)
+    const other = join(cache, 'node_modules', 'acme/app', `.making-${key}-${process.pid}`)
     mkdirSync(join(other, 'node_modules'), { recursive: true })
     writeFileSync(join(other, 'node_modules/half.js'), '')
     expect(install(lock, cache, { install: run })).toMatchObject({ how: 'stored', key, warnings: [] })
     expect(readFileSync(join(other, 'node_modules/half.js'), 'utf8')).toBe('')
-    expect(readdirSync(join(cache, 'node_modules')).sort()).toEqual([`.making-${key}-${process.pid}`, key].sort())
-    expect(existsSync(join(cache, 'node_modules', key, 'manifest.json'))).toBe(true)
+    expect(readdirSync(join(cache, 'node_modules', 'acme/app')).sort()).toEqual([`.making-${key}-${process.pid}`, key].sort())
+    expect(existsSync(join(cache, 'node_modules', 'acme/app', key, 'manifest.json'))).toBe(true)
   })
 
   it('keeps the tree another job stored first when both installed the same key at once', () => {
@@ -271,8 +272,8 @@ describe('installNodeModules', () => {
     expect(result.how).toBe('installed')
     // Nothing went wrong: the other job's tree is the one kept, and this job's own install is what its checkout has.
     expect(result.warnings).toEqual([])
-    expect(inode(join(lock, 'node_modules/a/index.js'))).not.toBe(inode(join(cache, 'node_modules', result.key, 'node_modules/a/index.js')))
-    expect(readdirSync(join(cache, 'node_modules'))).toEqual([result.key])
+    expect(inode(join(lock, 'node_modules/a/index.js'))).not.toBe(inode(join(cache, 'node_modules', 'acme/app', result.key, 'node_modules/a/index.js')))
+    expect(readdirSync(join(cache, 'node_modules', 'acme/app'))).toEqual([result.key])
     expect(install(checkout(), cache, { install: npm() })).toMatchObject({ how: 'linked', changed: [] })
   })
 
@@ -294,13 +295,87 @@ describe('installNodeModules', () => {
     const branch = { ...SELF_HOSTED, GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/other' }
     expect(install(checkout('lock 2'), cache, { install: run, env: pull }).removed).toEqual([])
     expect(install(checkout('lock 2'), cache, { install: run, env: branch }).removed).toEqual([])
-    expect(readdirSync(join(cache, 'node_modules'))).toHaveLength(2)
+    expect(readdirSync(join(cache, 'node_modules', 'acme/app'))).toHaveLength(2)
 
     const main = { ...SELF_HOSTED, GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' }
     const result = install(checkout('lock 2'), cache, { install: run, env: main })
     // A push to main installs in full (it never links from the store, TCK-1354), and only deletes from it.
     expect(result).toMatchObject({ how: 'installed', removed: [old.key] })
-    expect(readdirSync(join(cache, 'node_modules'))).toHaveLength(1)
+    expect(readdirSync(join(cache, 'node_modules', 'acme/app'))).toHaveLength(1)
+  })
+})
+
+describe('a store per repository (TCK-4)', () => {
+  const main = (repository) => ({ ...SELF_HOSTED, GITHUB_REPOSITORY: repository, GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' })
+  const as = (repository) => ({ ...SELF_HOSTED, GITHUB_REPOSITORY: repository })
+
+  it('keeps one repository’s tree through a push to main of another, and removes only the pusher’s own old tree', () => {
+    const cache = folder()
+    const run = npm()
+    const a = install(checkout('lock 1'), cache, { install: run, env: as('acme/a') })
+    const b = install(checkout('lock 9'), cache, { install: run, env: as('acme/b') })
+    expect(existsSync(join(cache, 'node_modules', 'acme/a', a.key))).toBe(true)
+    const result = install(checkout('lock 2'), cache, { install: run, env: main('acme/a') })
+    expect(result.removed).toEqual([a.key])
+    expect(existsSync(join(cache, 'node_modules', 'acme/a', a.key))).toBe(false)
+    expect(existsSync(join(cache, 'node_modules', 'acme/b', b.key, 'manifest.json'))).toBe(true)
+  })
+
+  it('links only a tree its own repository stored, even for the same lockfile and Node version', () => {
+    const cache = folder()
+    const run = npm()
+    const a = install(checkout('same lock'), cache, { install: run, env: as('acme/a') })
+    const b = install(checkout('same lock'), cache, { install: run, env: as('acme/b') })
+    expect(a.key).toBe(b.key)
+    expect(b).toMatchObject({ how: 'stored', warnings: [] })
+    expect(run.runs).toBe(2)
+    expect(existsSync(join(cache, 'node_modules', 'acme/b', b.key, 'manifest.json'))).toBe(true)
+    expect(install(checkout('same lock'), cache, { install: run, env: as('acme/b') }).how).toBe('linked')
+  })
+
+  it('has no store without a usable GITHUB_REPOSITORY: npm ci runs, nothing is stored, and a push to main removes nothing', () => {
+    const cache = folder()
+    for (const GITHUB_REPOSITORY of [undefined, '', 'acme', '../x/y', 'acme/..', 'a/b/c']) {
+      const run = npm()
+      const result = install(checkout(), cache, { install: run, env: { ...SELF_HOSTED, GITHUB_REPOSITORY } })
+      expect(result).toMatchObject({ how: 'installed', key: null, storeMb: null })
+      expect(result.why).toMatch(/GITHUB_REPOSITORY/)
+      expect(run.runs).toBe(1)
+      expect(readdirSync(cache)).toEqual([])
+    }
+    const tree = join(cache, 'node_modules', 'acme/a', 'keep')
+    mkdirSync(tree, { recursive: true })
+    install(checkout(), cache, { install: npm(), env: { ...main('acme/a'), GITHUB_REPOSITORY: undefined } })
+    expect(existsSync(tree)).toBe(true)
+  })
+
+  it('does not link a tree stored under the old layout, removes it on a push to main of any repository, and still names the key and the store’s size', () => {
+    expect(LAYOUT).toBe('v2')
+    const cache = folder()
+    const run = npm()
+    const lock = checkout('lock 1')
+    const key = storeKey({ lockfile: readFileSync(join(lock, 'package-lock.json')), packageJson: PACKAGE })
+    expect(key).toMatch(/^v2-/)
+    // A tree as v1 stored it: directly under the store, with its record.
+    const oldKey = key.replace(/^v2/, 'v1')
+    const old = join(cache, 'node_modules', oldKey)
+    mkdirSync(join(old, 'node_modules'), { recursive: true })
+    writeFileSync(join(old, 'node_modules/stale.js'), '')
+    writeFileSync(join(old, 'manifest.json'), '{}')
+    const result = install(lock, cache, { install: run })
+    expect(result).toMatchObject({ how: 'stored', key })
+    expect(summary(result)).toMatch(new RegExp(`key ${key}; .*the store uses \\d+ MB`))
+    expect(existsSync(old)).toBe(true)
+    const pushed = install(checkout('lock 1'), cache, { install: run, env: main('acme/other') })
+    expect(pushed.removed).toEqual([oldKey])
+    expect(existsSync(old)).toBe(false)
+    expect(existsSync(join(cache, 'node_modules', 'acme/app', key))).toBe(true)
+  })
+
+  it('names a repository folder only for an owner/name that cannot leave the store', () => {
+    expect(repositoryFolder({ GITHUB_REPOSITORY: 'acme/app.v2_x' })).toBe('acme/app.v2_x')
+    expect(repositoryFolder({ GITHUB_REPOSITORY: 'acme/.' })).toBeNull()
+    expect(repositoryFolder({})).toBeNull()
   })
 })
 
@@ -411,7 +486,7 @@ describe('the settings a workflow gives', () => {
     const fake = npm()
     const result = installNodeModules({ cwd, env, install: (dir, given) => (seen.push(given), fake(dir)) })
     expect(result.how).toBe('stored')
-    expect(existsSync(join(cache, 'node_modules', result.key))).toBe(true)
+    expect(existsSync(join(cache, 'node_modules', 'acme/app', result.key))).toBe(true)
     expect(seen).toEqual([env])
   })
 })

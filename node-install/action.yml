@@ -17,10 +17,10 @@ inputs:
       whatever this says.
     default: never
   protected-ref:
-    description: The ref whose pushes never use the store, and which tidies it.
+    description: The ref whose pushes never use the store, and which tidies its own repository's trees in the store.
     default: refs/heads/main
   cache-dir:
-    description: The folder on a self-hosted runner that carries over from one job to the next. The store is its node_modules folder.
+    description: The folder on a self-hosted runner that carries over from one job to the next. The store is its node_modules folder, with a folder per repository in it.
     default: /ci/cache
   npm-version:
     description: An npm version to run ci with, through npx, for a tree the runner's own npm cannot install. The npm on the PATH when left out.

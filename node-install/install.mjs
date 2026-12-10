@@ -17,6 +17,11 @@
  * difference is reported in a warning, removed and installed afresh. That catches an accident, not an attack: a job can make a file
  * writable and set its time back.
  *
+ * The store is kept per repository: a repository's trees are under <cache>/node_modules/<owner>/<name>/, from GITHUB_REPOSITORY, and a job only ever
+ * links, stores and removes inside its own repository's folder, so repositories that share a runner cannot evict one another's trees. A run without a valid
+ * GITHUB_REPOSITORY (off CI) has no store and runs `npm ci`. A push to the protected branch tidies only its own repository's trees, plus trees stored before
+ * the per-repository layout (directly under <cache>/node_modules, whoever stored them), which nothing links any more.
+ *
  * So the store is opt-in, and never for a push to the protected branch (TCK-1354): any job on shared runners can write it, and a push to main's run is what a
  * deploy trusts. The workflow says `store: use` for the runs that may (a pull request's) and the script refuses a push to the protected ref whatever it is told:
  * that run installs from the lockfile with `npm ci` (npm's own cache is content-addressed, so a file in it that does not match its hash is refused). It still
@@ -47,10 +52,10 @@ const isMainPush = env => env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_REF ===
 
 /** The runner's folder that carries over from one job to the next, unless NODE_INSTALL_CACHE names another. */
 export const CACHE = '/ci/cache'
-/** The stored trees' folder inside it, one folder per key. */
+/** The stored trees' folder inside it: one folder per repository (owner/name), and in it one folder per key. */
 export const STORE = 'node_modules'
 /** Part of every key: a change to how a tree is stored changes it, so trees stored the old way are not used (and a push to the protected branch removes them). */
-export const LAYOUT = 'v1'
+export const LAYOUT = 'v2'
 /** A folder a job that was killed left half-made is removed once it is this old; a job that is still making one is far younger. */
 export const STALE_MS = 60 * 60 * 1000
 
@@ -72,7 +77,16 @@ export const storeChoice = ({ env = process.env, cache = CACHE, writable = canWr
   if (isMainPush(env)) return { root: null, why: `a push to ${protectedRef(env)} is what a deploy trusts, so it never installs from the store other jobs can write` }
   if (env.NODE_INSTALL_STORE !== 'use') return { root: null, why: 'the workflow does not use the store for this run (store is not use)' }
   if (!writable(cache)) return { root: null, why: `there is no ${cache} to write to` }
-  return { root: join(cache, STORE), why: null }
+  const repository = repositoryFolder(env)
+  if (repository === null) return { root: null, why: 'there is no valid GITHUB_REPOSITORY to keep the store of, so none is used' }
+  return { root: join(cache, STORE, repository), why: null }
+}
+
+/** `owner/name` from GITHUB_REPOSITORY, or null when it is missing or could name another folder (it becomes a path). */
+export const repositoryFolder = env => {
+  const [owner, name, ...rest] = (env.GITHUB_REPOSITORY ?? '').split('/')
+  const valid = rest.length === 0 && /^[A-Za-z0-9-]+$/.test(owner ?? '') && /^[A-Za-z0-9._-]+$/.test(name ?? '') && name !== '.' && name !== '..'
+  return valid ? join(owner, name) : null
 }
 
 /**
@@ -169,13 +183,13 @@ const storeTree = ({ root, key, modules, by, now }) => {
 }
 
 /**
- * Removes every stored tree but `key`, and the folders a killed job left half-made or half-removed once they are stale. Returns the names removed.
+ * Removes every stored tree but `key` from `root` (one repository's folder; `only` narrows which names are looked at), and the folders a killed job left half-made or half-removed once they are stale. Returns the names removed.
  * One that cannot be removed is left for the next push.
  */
-export const pruneStore = ({ root, key, now = Date.now }) => {
+export const pruneStore = ({ root, key, now = Date.now, only = () => true }) => {
   const removed = []
   for (const name of readdirSync(root)) {
-    if (name === key) continue
+    if (name === key || !only(name)) continue
     try {
       if (name.startsWith('.')) {
         if (now() - statSync(join(root, name)).mtimeMs < STALE_MS) continue
@@ -187,6 +201,15 @@ export const pruneStore = ({ root, key, now = Date.now }) => {
     }
   }
   return removed
+}
+
+/** Trees stored before the per-repository layout: a tree's folder (it holds a record) or a half-made one, directly under the store. A repository's folder holds neither. */
+const legacy = store => name => name.startsWith('.') || existsSync(join(store, name, MANIFEST))
+
+/** Removes this repository's trees but `key`, and the trees of the layout before it, from the store; the other repositories' folders are not touched. */
+const tidy = ({ store, root, key, now }) => {
+  const removed = existsSync(root) ? pruneStore({ root, key, now }) : []
+  return [...removed, ...pruneStore({ root: store, key: null, now, only: legacy(store) })]
 }
 
 /** The disk the store uses, in MB, as du counts it (a file linked into several places once); null when du cannot say. */
@@ -268,8 +291,9 @@ export const installNodeModules = ({ cwd = process.cwd(), env = process.env, cac
     // A push to the protected branch installs in full but still removes the trees of other lockfiles (it only deletes), as it did when it used the store.
     if (isMainPush(env) && env.RUNNER_ENVIRONMENT === 'self-hosted') {
       try {
-        const stored = join(cache, STORE)
-        if (existsSync(stored)) result.removed = pruneStore({ root: stored, key: storeKey({ lockfile: readFileSync(join(cwd, 'package-lock.json')), packageJson: readFileSync(join(cwd, 'package.json'), 'utf8') }), now })
+        const store = join(cache, STORE)
+        const repository = repositoryFolder(env)
+        if (repository !== null && existsSync(store)) result.removed = tidy({ store, root: join(store, repository), key: storeKey({ lockfile: readFileSync(join(cwd, 'package-lock.json')), packageJson: readFileSync(join(cwd, 'package.json'), 'utf8') }), now })
       } catch (error) {
         result.warnings.push(`the store could not be tidied (${error.message})`)
       }
@@ -324,8 +348,9 @@ export const installNodeModules = ({ cwd = process.cwd(), env = process.env, cac
   }
 
   try {
-    if (isMainPush(env)) result.removed = pruneStore({ root, key, now })
-    result.storeMb = diskUse(root)
+    const store = join(cache, STORE)
+    if (isMainPush(env)) result.removed = tidy({ store, root, key, now })
+    result.storeMb = diskUse(store)
   } catch (error) {
     result.warnings.push(`the store could not be tidied (${error.message})`)
   }
