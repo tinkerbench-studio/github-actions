@@ -22,6 +22,12 @@ inputs:
   cache-dir:
     description: The folder on a self-hosted runner that carries over from one job to the next. The store is its node_modules folder, with a folder per repository in it.
     default: /ci/cache
+  max-age-days:
+    description: >-
+      On a run that uses the store, after the install, remove this repository's stored trees no job has used for this many days
+      (the last-used time a link writes, else when the tree was stored); the tree the run linked or stored stays. A job that is linking
+      a tree being removed falls back to npm ci with a warning. 0 or empty removes none by age.
+    default: '7'
   npm-version:
     description: An npm version to run ci with, through npx, for a tree the runner's own npm cannot install. The npm on the PATH when left out.
     default: ''
@@ -46,6 +52,7 @@ runs:
         NODE_INSTALL_STORE: ${{ inputs.store }}
         NODE_INSTALL_PROTECTED_REF: ${{ inputs.protected-ref }}
         NODE_INSTALL_CACHE: ${{ inputs.cache-dir }}
+        NODE_INSTALL_MAX_AGE_DAYS: ${{ inputs.max-age-days }}
         NODE_INSTALL_NPM_VERSION: ${{ inputs.npm-version }}
         NODE_INSTALL_AUTH_TOKEN: ${{ inputs.node-auth-token }}
       run: node "$GITHUB_ACTION_PATH/install.mjs"

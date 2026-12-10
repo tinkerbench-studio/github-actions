@@ -36,7 +36,7 @@
  *
  * Its settings come from the environment, which action.yml sets from the inputs: NODE_INSTALL_STORE (`use` or `never`), NODE_INSTALL_CACHE (the folder that
  * carries over), NODE_INSTALL_PROTECTED_REF, NODE_INSTALL_NPM_VERSION (an npm to run `ci` with through npx; the one on the PATH when empty) and
- * NODE_INSTALL_AUTH_TOKEN (handed to npm as NODE_AUTH_TOKEN, when given).
+ * NODE_INSTALL_AUTH_TOKEN (handed to npm as NODE_AUTH_TOKEN, when given) and NODE_INSTALL_MAX_AGE_DAYS (a run that uses the store removes this repository's trees no job has used for that many days; empty or 0 removes none).
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -203,6 +203,45 @@ export const pruneStore = ({ root, key, now = Date.now, only = () => true }) => 
   return removed
 }
 
+/** When a stored tree was last used: the time its `last-used` file names (a link writes `<run> at <ISO time>`), else its manifest's storedAt; null when neither can be read. */
+const lastUse = entry => {
+  const times = []
+  try { times.push(readFileSync(join(entry, 'last-used'), 'utf8').trim().split(' at ').pop()) } catch { /* never linked, or unreadable */ }
+  try { times.push(JSON.parse(readFileSync(join(entry, MANIFEST), 'utf8')).storedAt) } catch { /* no record */ }
+  for (const time of times) {
+    const ms = typeof time === 'string' ? Date.parse(time) : NaN
+    if (Number.isFinite(ms)) return ms
+  }
+  return null
+}
+
+/** The age limit in days from NODE_INSTALL_MAX_AGE_DAYS; null (no removal by age) when it is empty, 0, negative or not a number. */
+export const maxAgeDays = env => {
+  const days = Number(env.NODE_INSTALL_MAX_AGE_DAYS)
+  return Number.isFinite(days) && days > 0 ? days : null
+}
+
+/**
+ * Removes the trees in `root` (one repository's folder) whose last use is more than `days` days ago, but never `key`, the tree this run linked or stored.
+ * A tree whose last use cannot be read is left in place. A tree another job is linking can be renamed away under it: that job's `cp -al` fails and it runs npm ci.
+ * Returns the names removed.
+ */
+export const pruneByAge = ({ root, key, days, now = Date.now }) => {
+  const removed = []
+  for (const name of readdirSync(root)) {
+    if (name === key || name.startsWith('.')) continue
+    const last = lastUse(join(root, name))
+    if (last === null || now() - last <= days * 24 * 60 * 60 * 1000) continue
+    try {
+      removeStored(root, name)
+      removed.push(name)
+    } catch {
+      // Left for the next run.
+    }
+  }
+  return removed
+}
+
 /** Trees stored before the per-repository layout: a tree's folder (it holds a record) or a half-made one, directly under the store. A repository's folder holds neither. */
 const legacy = store => name => name.startsWith('.') || existsSync(join(store, name, MANIFEST))
 
@@ -277,7 +316,7 @@ const npmCi = (cwd, env = process.env) => {
 /**
  * Gives the checkout at `cwd` its node_modules and returns what it did: `how` is linked (from the store), stored (npm ci, then kept for
  * the next job) or installed (npm ci alone, with `why`), `warnings` what went wrong with the store on the way, `changed` the stored files
- * found changed since they were stored (null when no stored tree was looked at), `removed` the stored trees a push to the protected branch removed, and
+ * found changed since they were stored (null when no stored tree was looked at), `removed` the stored trees a push to the protected branch, or the age limit, removed, and
  * `storeMb` the disk the store uses. `install` runs npm ci and throws when it fails; nothing else here throws.
  */
 export const installNodeModules = ({ cwd = process.cwd(), env = process.env, cache = env.NODE_INSTALL_CACHE || CACHE, install = npmCi, link = hardLinkTree, now = Date.now, ...probes } = {}) => {
@@ -350,6 +389,7 @@ export const installNodeModules = ({ cwd = process.cwd(), env = process.env, cac
   try {
     const store = join(cache, STORE)
     if (isMainPush(env)) result.removed = tidy({ store, root, key, now })
+    else if (maxAgeDays(env) !== null) result.removed = pruneByAge({ root, key, days: maxAgeDays(env), now })
     result.storeMb = diskUse(store)
   } catch (error) {
     result.warnings.push(`the store could not be tidied (${error.message})`)

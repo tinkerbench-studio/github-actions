@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 
 import { expect } from '../lib/expect.mjs'
-import { CACHE, LAYOUT, STALE_MS, installNodeModules, npmCommand, protectedRef, pruneStore, repositoryFolder, stateDifference, storeChoice, storeKey, summary, treeState, warmFiles, warmLine, warmWorkerd, workerdBinaries } from './install.mjs'
+import { CACHE, LAYOUT, STALE_MS, installNodeModules, maxAgeDays, npmCommand, protectedRef, pruneStore, repositoryFolder, stateDifference, storeChoice, storeKey, summary, treeState, warmFiles, warmLine, warmWorkerd, workerdBinaries } from './install.mjs'
 
 // TCK-1265: the checks job links a prepared node_modules from the runner's store, and runs npm ci when it cannot. These tests use real folders and real hard links.
 
@@ -302,6 +302,92 @@ describe('installNodeModules', () => {
     // A push to main installs in full (it never links from the store, TCK-1354), and only deletes from it.
     expect(result).toMatchObject({ how: 'installed', removed: [old.key] })
     expect(readdirSync(join(cache, 'node_modules', 'acme/app'))).toHaveLength(1)
+  })
+})
+
+describe('removing trees no job has used for a set number of days (TCK-5)', () => {
+  const DAY = 24 * 60 * 60 * 1000
+  const ago = days => new Date(Date.now() - days * DAY).toISOString()
+  const pull = { ...SELF_HOSTED, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/7/merge', NODE_INSTALL_MAX_AGE_DAYS: '7' }
+  const repo = cache => join(cache, 'node_modules', 'acme/app')
+  const lastUsed = (cache, key, days) => writeFileSync(join(repo(cache), key, 'last-used'), `run 1 (checks) on runner-1 at ${ago(days)}\n`)
+  const storedAt = (cache, key, days) => {
+    const file = join(repo(cache), key, 'manifest.json')
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), storedAt: ago(days) }))
+  }
+  /** Stores one tree per lockfile, as earlier runs would have, and returns their keys. */
+  const stored = (cache, ...lockfiles) => lockfiles.map(lockfile => install(checkout(lockfile), cache, { install: npm() }).key)
+
+  it('removes the tree last used before the limit and the never-linked tree stored before it, and keeps the one used within it', () => {
+    const cache = folder()
+    const [old, recent, neverLinked] = stored(cache, 'lock old', 'lock recent', 'lock never')
+    lastUsed(cache, old, 30)
+    lastUsed(cache, recent, 2)
+    storedAt(cache, neverLinked, 30)
+    const result = install(checkout('lock now'), cache, { install: npm(), env: pull })
+    expect([...result.removed].sort()).toEqual([old, neverLinked].sort())
+    expect(existsSync(join(repo(cache), recent))).toBe(true)
+    expect(existsSync(join(repo(cache), old))).toBe(false)
+    expect(existsSync(join(repo(cache), neverLinked))).toBe(false)
+    expect(existsSync(join(repo(cache), result.key))).toBe(true)
+    expect(summary(result, { env: {}, host: 'h' })).toContain('removed 2 old tree(s)')
+  })
+
+  it('never removes the tree the run itself used, even when its last use was old before the run', () => {
+    const cache = folder()
+    const [key] = stored(cache, 'lock 1')
+    lastUsed(cache, key, 30)
+    storedAt(cache, key, 30)
+    // The link fails, so last-used is not rewritten and the run's own tree is still old when the age rule looks at it.
+    const result = install(checkout('lock 1'), cache, { install: npm(), env: pull, link: () => { throw new Error('no hard link') } })
+    expect(result.key).toBe(key)
+    expect(result.removed).toEqual([])
+    expect(existsSync(join(repo(cache), key))).toBe(true)
+  })
+
+  it('removes nothing by age with the input at 0 or empty or missing', () => {
+    for (const value of ['0', '', undefined]) {
+      const cache = folder()
+      const [old] = stored(cache, 'lock old')
+      lastUsed(cache, old, 30)
+      const result = install(checkout('lock now'), cache, { install: npm(), env: { ...pull, NODE_INSTALL_MAX_AGE_DAYS: value } })
+      expect(result.removed).toEqual([])
+      expect(existsSync(join(repo(cache), old))).toBe(true)
+    }
+  })
+
+  it('leaves a tree in place whose last-used and manifest cannot be read', () => {
+    const cache = folder()
+    const [none, garbage] = stored(cache, 'lock none', 'lock garbage')
+    rmSync(join(repo(cache), none, 'manifest.json'))
+    writeFileSync(join(repo(cache), garbage, 'manifest.json'), 'not json')
+    writeFileSync(join(repo(cache), garbage, 'last-used'), 'nonsense')
+    const result = install(checkout('lock now'), cache, { install: npm(), env: pull })
+    expect(result.removed).toEqual([])
+    expect(existsSync(join(repo(cache), none))).toBe(true)
+    expect(existsSync(join(repo(cache), garbage))).toBe(true)
+  })
+
+  const cases = [
+    ['a GitHub-hosted runner', { ...pull, RUNNER_ENVIRONMENT: 'github-hosted' }, []],
+    ['a run whose store is not use', { ...pull, NODE_INSTALL_STORE: 'never' }, []],
+    // The protected ref keeps its existing prune of every other lockfile's tree, not an age rule: it removes the tree whatever its age.
+    ['a push to the protected ref', { ...pull, GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' }, 'old'],
+  ]
+  for (const [name, env, removes] of cases) {
+    it(`does no age-based removal on ${name}`, () => {
+      const cache = folder()
+      const [old] = stored(cache, 'lock old')
+      lastUsed(cache, old, 30)
+      const result = install(checkout('lock now'), cache, { install: npm(), env })
+      expect(result.removed).toEqual(removes === 'old' ? [old] : removes)
+      expect(existsSync(join(repo(cache), old))).toBe(removes === 'old' ? false : true)
+    })
+  }
+
+  it('reads the limit from the environment: a positive number of days, and nothing for anything else', () => {
+    expect(maxAgeDays({ NODE_INSTALL_MAX_AGE_DAYS: '7' })).toBe(7)
+    for (const value of ['0', '', '-1', 'soon', undefined]) expect(maxAgeDays({ NODE_INSTALL_MAX_AGE_DAYS: value })).toBeNull()
   })
 })
 
