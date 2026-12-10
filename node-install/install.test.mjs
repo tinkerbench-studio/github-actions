@@ -79,6 +79,8 @@ describe('storeKey', () => {
     expect(storeKey({ ...base, lockfile: 'lock 2' })).not.toBe(key)
     expect(storeKey({ ...base, node: 'v22.12.0' })).not.toBe(key)
     expect(storeKey({ ...base, arch: 'arm64' })).not.toBe(key)
+    expect(storeKey({ ...base, ignoreScripts: true })).not.toBe(key)
+    expect(storeKey({ ...base, ignoreScripts: false })).toBe(key)
     expect(storeKey({ ...base, packageJson: JSON.stringify({ allowScripts: { 'esbuild@2': true } }) })).not.toBe(key)
     expect(storeKey({ ...base, packageJson: JSON.stringify({ scripts: { test: 'vitest' }, allowScripts: { 'esbuild@1': true } }) })).toBe(key)
   })
@@ -560,8 +562,31 @@ describe('the settings a workflow gives', () => {
   })
 
   it('runs the npm on the PATH, or the version the workflow names through npx', () => {
-    expect(npmCommand({})).toEqual(['npm', ['ci']])
-    expect(npmCommand({ NODE_INSTALL_NPM_VERSION: '11.21.2' })).toEqual(['npx', ['-y', 'npm@11.21.2', 'ci']])
+    expect(npmCommand({})).toEqual(['npm', ['ci', '--no-audit', '--no-fund']])
+    expect(npmCommand({ NODE_INSTALL_NPM_VERSION: '11.21.2' })).toEqual(['npx', ['-y', 'npm@11.21.2', 'ci', '--no-audit', '--no-fund']])
+  })
+
+  it('adds --ignore-scripts only when ignore-scripts is true, and always passes --no-audit --no-fund', () => {
+    for (const unset of [{}, { NODE_INSTALL_IGNORE_SCRIPTS: '' }, { NODE_INSTALL_IGNORE_SCRIPTS: 'false' }]) {
+      expect(npmCommand(unset)).toEqual(['npm', ['ci', '--no-audit', '--no-fund']])
+    }
+    expect(npmCommand({ NODE_INSTALL_IGNORE_SCRIPTS: 'true' })).toEqual(['npm', ['ci', '--no-audit', '--no-fund', '--ignore-scripts']])
+    expect(npmCommand({ NODE_INSTALL_IGNORE_SCRIPTS: 'true', NODE_INSTALL_NPM_VERSION: '11.21.2' })).toEqual(['npx', ['-y', 'npm@11.21.2', 'ci', '--no-audit', '--no-fund', '--ignore-scripts']])
+  })
+
+  it('does not link a tree stored with ignore-scripts into a run without it, nor the other way round', () => {
+    const cache = folder()
+    const cwd = checkout()
+    const fake = npm()
+    const withScripts = { ...SELF_HOSTED }
+    const without = { ...SELF_HOSTED, NODE_INSTALL_IGNORE_SCRIPTS: 'true' }
+    expect(installNodeModules({ cwd, cache, env: without, install: fake }).how).toBe('stored')
+    const other = installNodeModules({ cwd, cache, env: withScripts, install: fake })
+    expect(other.how).toBe('stored')
+    expect(fake.runs).toBe(2)
+    expect(installNodeModules({ cwd, cache, env: without, install: fake }).how).toBe('linked')
+    expect(installNodeModules({ cwd, cache, env: withScripts, install: fake }).how).toBe('linked')
+    expect(fake.runs).toBe(2)
   })
 
   it('reads the cache folder from the environment and hands the environment to the install', () => {

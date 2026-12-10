@@ -36,7 +36,7 @@
  *
  * Its settings come from the environment, which action.yml sets from the inputs: NODE_INSTALL_STORE (`use` or `never`), NODE_INSTALL_CACHE (the folder that
  * carries over), NODE_INSTALL_PROTECTED_REF, NODE_INSTALL_NPM_VERSION (an npm to run `ci` with through npx; the one on the PATH when empty) and
- * NODE_INSTALL_AUTH_TOKEN (handed to npm as NODE_AUTH_TOKEN, when given) and NODE_INSTALL_MAX_AGE_DAYS (a run that uses the store removes this repository's trees no job has used for that many days; empty or 0 removes none).
+ * NODE_INSTALL_AUTH_TOKEN (handed to npm as NODE_AUTH_TOKEN, when given) NODE_INSTALL_IGNORE_SCRIPTS (`true` runs `npm ci --ignore-scripts` and keys the tree apart) and NODE_INSTALL_MAX_AGE_DAYS (a run that uses the store removes this repository's trees no job has used for that many days; empty or 0 removes none).
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -91,11 +91,12 @@ export const repositoryFolder = env => {
 
 /**
  * The name of the stored tree for what `npm ci` would install here: the lockfile, the install scripts package.json allows (allowScripts
- * decides whether workerd's and esbuild's run, and can change without the lockfile), the Node version and the machine's platform.
+ * decides whether workerd's and esbuild's run, and can change without the lockfile), whether they were skipped (ignore-scripts), the Node version and the machine's platform.
  */
-export const storeKey = ({ lockfile, packageJson, node = process.version, platform = process.platform, arch = process.arch }) => {
+export const storeKey = ({ lockfile, packageJson, ignoreScripts = false, node = process.version, platform = process.platform, arch = process.arch }) => {
   const allowScripts = JSON.stringify(JSON.parse(packageJson).allowScripts ?? null)
-  const hash = createHash('sha256').update(lockfile).update('\0').update(allowScripts).digest('hex').slice(0, 32)
+  // A tree installed without its install scripts is not the same tree: with ignore-scripts it is kept apart. Without it the key is what it was, so trees already stored stay in use.
+  const hash = createHash('sha256').update(lockfile).update('\0').update(allowScripts).update(ignoreScripts ? '\0ignore-scripts' : '').digest('hex').slice(0, 32)
   return `${LAYOUT}-${platform}-${arch}-node${node.replace(/^v/, '')}-${hash}`
 }
 
@@ -301,8 +302,18 @@ export const warmWorkerd = ({ modules = join(process.cwd(), 'node_modules'), now
 /** The warm-up's one line: how much it read and how long that took, so a slow disk shows in the log. */
 export const warmLine = ({ files, bytes, ms }) => (files === 0 ? 'workerd: no binary to read in node_modules' : `workerd: read ${files} file(s), ${Math.round(bytes / 1024 / 1024)} MB, in ${(ms / 1000).toFixed(1)} s`)
 
-/** The command that installs: the npm on the PATH, or the version the workflow names, through npx (a repository whose tree one npm cannot resolve names another). */
-export const npmCommand = env => (env.NODE_INSTALL_NPM_VERSION ? ['npx', ['-y', `npm@${env.NODE_INSTALL_NPM_VERSION}`, 'ci']] : ['npm', ['ci']])
+/** Whether the install skips the dependencies' install scripts: only NODE_INSTALL_IGNORE_SCRIPTS=true does. */
+export const ignoreScripts = env => env.NODE_INSTALL_IGNORE_SCRIPTS === 'true'
+
+/**
+ * The command that installs: the npm on the PATH, or the version the workflow names, through npx (a repository whose tree one npm cannot resolve names another).
+ * `--no-audit --no-fund` are always passed: they only change what npm prints and whether it asks the registry for an audit, never what it installs.
+ * `--ignore-scripts` follows the ignore-scripts input.
+ */
+export const npmCommand = env => {
+  const args = ['ci', '--no-audit', '--no-fund', ...(ignoreScripts(env) ? ['--ignore-scripts'] : [])]
+  return env.NODE_INSTALL_NPM_VERSION ? ['npx', ['-y', `npm@${env.NODE_INSTALL_NPM_VERSION}`, ...args]] : ['npm', args]
+}
 
 const npmCi = (cwd, env = process.env) => {
   const [command, args] = npmCommand(env)
@@ -332,7 +343,7 @@ export const installNodeModules = ({ cwd = process.cwd(), env = process.env, cac
       try {
         const store = join(cache, STORE)
         const repository = repositoryFolder(env)
-        if (repository !== null && existsSync(store)) result.removed = tidy({ store, root: join(store, repository), key: storeKey({ lockfile: readFileSync(join(cwd, 'package-lock.json')), packageJson: readFileSync(join(cwd, 'package.json'), 'utf8') }), now })
+        if (repository !== null && existsSync(store)) result.removed = tidy({ store, root: join(store, repository), key: storeKey({ lockfile: readFileSync(join(cwd, 'package-lock.json')), packageJson: readFileSync(join(cwd, 'package.json'), 'utf8'), ignoreScripts: ignoreScripts(env) }), now })
       } catch (error) {
         result.warnings.push(`the store could not be tidied (${error.message})`)
       }
@@ -340,7 +351,7 @@ export const installNodeModules = ({ cwd = process.cwd(), env = process.env, cac
     return finish()
   }
 
-  const key = (result.key = storeKey({ lockfile: readFileSync(join(cwd, 'package-lock.json')), packageJson: readFileSync(join(cwd, 'package.json'), 'utf8') }))
+  const key = (result.key = storeKey({ lockfile: readFileSync(join(cwd, 'package-lock.json')), packageJson: readFileSync(join(cwd, 'package.json'), 'utf8'), ignoreScripts: ignoreScripts(env) }))
   const entry = join(root, key)
   const by = `run ${env.GITHUB_RUN_ID ?? '?'} (${env.GITHUB_JOB ?? '?'}) on ${env.RUNNER_NAME ?? '?'}`
 
