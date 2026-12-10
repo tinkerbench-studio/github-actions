@@ -164,9 +164,9 @@ wrangler's output is passed on as it comes. The arguments reach `npx` as an arra
     store: ${{ github.event_name == 'pull_request' && 'use' || 'never' }}
 ```
 
-On a GitHub-hosted runner, and whenever `store` is not `use`, this is `npm ci`. On a self-hosted runner with `store: use` it keeps one prepared `node_modules` per lockfile and Node version under `<cache-dir>/node_modules` and hard-links it into the checkout, which writes directory entries and no file contents. Whatever goes wrong with the store, the job falls back to `npm ci` with a warning.
+On a GitHub-hosted runner, and whenever `store` is not `use`, this is `npm ci`. On a self-hosted runner with `store: use` it keeps one prepared `node_modules` per lockfile and Node version under `<cache-dir>/node_modules/<owner>/<name>` (the store is kept per repository, from `GITHUB_REPOSITORY`; a run never links a tree another repository stored, and a run without a valid `GITHUB_REPOSITORY` has no store and runs `npm ci`) and hard-links it into the checkout, which writes directory entries and no file contents. Whatever goes wrong with the store, the job falls back to `npm ci` with a warning.
 
-**Any job on a shared runner can write the store, so say `use` only for runs nothing trusts.** A push to `protected-ref` (main unless you name another) never links from the store or adds to it, whatever `store` says: that run is what a deploy trusts, so it installs from the lockfile. It does remove the stored trees of other lockfiles.
+**Any job on a shared runner can write the store, so say `use` only for runs nothing trusts.** A push to `protected-ref` (main unless you name another) never links from the store or adds to it, whatever `store` says: that run is what a deploy trusts, so it installs from the lockfile. It does remove the stored trees of other lockfiles, but only its own repository's, plus trees stored before the per-repository layout; other repositories' trees stay.
 
 `npm-version` runs `ci` with that npm through `npx`, for a tree the runner's own npm cannot install. `node-auth-token` reaches npm as `NODE_AUTH_TOKEN`, for a private registry. Leave `node-version` and `node-version-file` out when the job has set Node up already.
 
