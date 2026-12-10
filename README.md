@@ -170,6 +170,8 @@ On a GitHub-hosted runner, and whenever `store` is not `use`, this is `npm ci`. 
 
 `max-age-days` (default `7`) bounds the store on the runs that use it: after the install, a run with `store: use` removes its own repository's trees no job has used for that many days, by the time a link last wrote (else when the tree was stored). The tree the run linked or stored is never removed, and a tree whose time cannot be read is left in place. A job that is linking a tree as it is removed finds its `cp -al` fail and falls back to `npm ci` with a warning, as it does for any store it cannot use. `0` or empty removes nothing by age; a GitHub-hosted runner, a run without `store: use` and a push to `protected-ref` do none (that push keeps its own removal of other lockfiles' trees). The summary line counts these trees in its `removed N old tree(s)`.
 
+`ignore-scripts` (default `false`) set to `true` runs `npm ci --ignore-scripts`, so no dependency's install script runs. The store key includes it: a tree installed without its scripts is never linked into a run that runs them, nor the other way round. Every `npm ci` the action runs also gets `--no-audit --no-fund`, whatever `ignore-scripts` says: they only change what npm prints and whether it asks the registry for an audit, not what it installs.
+
 `npm-version` runs `ci` with that npm through `npx`, for a tree the runner's own npm cannot install. `node-auth-token` reaches npm as `NODE_AUTH_TOKEN`, for a private registry. Leave `node-version` and `node-version-file` out when the job has set Node up already.
 
 ## release-version
