@@ -1,0 +1,20 @@
+name: Untrusted pool check
+description: >-
+  Fails when a job that runs on the runner pool for untrusted pull request code names an environment or a secret. Reads the
+  repository's workflow files, so it needs them checked out.
+inputs:
+  pool-variables:
+    description: >-
+      The names of the repository variables that pick the untrusted pool, one a line or comma-separated: a job whose runs-on
+      reads vars.<name> is on it.
+    default: CI_RUNNER
+  allowed-secrets:
+    description: >-
+      The secrets a job on the untrusted pool may name, one a line or comma-separated. GITHUB_TOKEN is always allowed.
+    default: ''
+  directory:
+    description: The folder of workflow files, from the repository's root.
+    default: .github/workflows
+runs:
+  using: node24
+  main: main.mjs
