@@ -32,6 +32,14 @@ describe('parseYaml', () => {
     expect(parse('---\r\non: [push, "a, b"]\r\nx: {y: &n [1,\r\n  2], z: *n, w: }\r\n')).toEqual({ on: ['push', 'a, b'], x: { y: ['1', '2'], z: ['1', '2'], w: '' } })
   })
 
+  it('reads a # after a space other than a space or a tab as part of the value', () => {
+    expect(parse('a: b\u00a0# c\n')).toEqual({ a: 'b\u00a0# c' })
+  })
+
+  it('gives an anchored empty entry no more than itself', () => {
+    expect(parse('- &a\n- x\n- *a\n')).toEqual(['', 'x', ''])
+  })
+
   it('makes __proto__ a key like any other', () => {
     expect(Object.keys(parseYaml('__proto__: 1\n'))).toEqual(['__proto__'])
   })
@@ -49,6 +57,9 @@ describe('parseYaml', () => {
       ['a: "x\n', 'not closed'],
       ['a: [1\n', '"]" expected'],
       ['a: *none\n', 'names no anchor'],
+      ['a: &x\n  - &x b\nc: *x\n', 'is repeated'],
+      ['a: 1 # \u2028b: 2\n', 'not a newline'],
+      ['a: 1 # \u0085b: 2\n', 'not a newline'],
       ['a:\n  b: 1\n c: 2\n', 'bad indentation'],
       ['a: "x" y\n', 'unexpected'],
       [`${'['.repeat(60)}${']'.repeat(60)}\n`, 'nested too deeply'],

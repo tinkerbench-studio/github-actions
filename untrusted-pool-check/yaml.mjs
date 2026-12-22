@@ -3,7 +3,8 @@
  * anchors and aliases. Every scalar is a string (an empty value is ''), a mapping is an object with no prototype.
  *
  * It backs a security check, so it never guesses: anything it does not read (tags, `? ` keys, `<<` merge keys, directives, a second
- * document, tabs as indentation, a repeated key) throws, and so does anything that is not YAML.
+ * document, tabs as indentation, a repeated key or anchor, the line breaks U+0085, U+2028 and U+2029) throws, and so does anything that is
+ * not YAML.
  */
 
 const MAX_DEPTH = 50
@@ -14,6 +15,7 @@ const isEnd = c => c === undefined || c === '\n'
 export const parseYaml = text => {
   const source = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
   const anchors = new Map()
+  const named = new Set()
   let pos = 0
   let depth = 0
 
@@ -24,11 +26,18 @@ export const parseYaml = text => {
     throw new Error(`line ${line}: ${message}`)
   }
 
+  // Some readers break a line at these and some do not, so a file that holds one reads two ways.
+  const other = source.search(/[\x85\u2028\u2029]/)
+  if (other !== -1) {
+    pos = other
+    fail('a line break that is not a newline (U+0085, U+2028 or U+2029)')
+  }
+
   const skipBlanks = () => {
     while (isBlank(source[pos])) pos++
   }
   /** At a `#` that starts a comment: one at the start of a line or after a space. */
-  const atComment = () => source[pos] === '#' && (pos === 0 || /\s/.test(source[pos - 1]))
+  const atComment = () => source[pos] === '#' && (pos === 0 || /[ \t\n]/.test(source[pos - 1]))
   const skipComment = () => {
     if (atComment()) while (!isEnd(source[pos])) pos++
   }
@@ -61,7 +70,7 @@ export const parseYaml = text => {
     if (rest[0] === "'") return /^'(?:[^']|'')*'[ \t]*:(\s|$)/.test(rest)
     if (/^[[{|>&*!%@`]/.test(rest)) return false
     const colon = rest.search(/:(\s|$)/)
-    return colon > 0 && !/(^|\s)#/.test(rest.slice(0, colon))
+    return colon > 0 && !/(^|[ \t])#/.test(rest.slice(0, colon))
   }
 
   /** The lines of a quoted or plain scalar joined as YAML folds them: a line break is a space, and each blank line a newline. */
@@ -326,6 +335,8 @@ export const parseYaml = text => {
     }
     skipBlanks()
     if (source[pos] === '&' || source[pos] === '*') fail('a second anchor, or an anchored alias')
+    if (named.has(name)) fail(`the anchor "${name}" is repeated`)
+    named.add(name)
     const value = read()
     anchors.set(name, value)
     return value
@@ -335,7 +346,7 @@ export const parseYaml = text => {
    * The value after `key:` or `-`. `parent` is that key's or dash's indentation; `compact` is true after a dash, where a mapping or a
    * list may start on the same line.
    */
-  const valueAfter = (parent, compact) => {
+  const valueAfter = (parent, compact, dash = compact) => {
     skipBlanks()
     skipComment()
     if (isEnd(source[pos])) {
@@ -343,14 +354,14 @@ export const parseYaml = text => {
       if (nextContent()) {
         const indent = column()
         // A list may sit at its key's own indentation.
-        if (indent > parent || (!compact && indent === parent && atSequenceEntry())) return block(parent)
+        if (indent > parent || (!dash && indent === parent && atSequenceEntry())) return block(parent)
       }
       pos = back
       return ''
     }
     const c = source[pos]
     if (c === '&' || c === '*') {
-      return anchored(() => valueAfter(parent, false))
+      return anchored(() => valueAfter(parent, false, dash))
     }
     if (c === '|' || c === '>') return blockScalar(parent)
     if (c === '[' || c === '{') {

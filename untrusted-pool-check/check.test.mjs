@@ -86,6 +86,13 @@ describe('a job on the untrusted pool', () => {
     expect(problems(workflow('uses: ./.github/workflows/deploy.yml\nsecrets: inherit'))).toEqual([])
   })
 
+  it('is one when a call takes the pool variable from its matrix', () => {
+    for (const matrix of ["runner: ['${{ vars.CI_RUNNER }}']", "include:\n      - runner: ${{ vars.CI_RUNNER }}"]) {
+      const call = `strategy:\n  matrix:\n    ${matrix}\nuses: o/r/.github/workflows/x.yml@v1\nwith:\n  runner: \${{ matrix.runner }}\nsecrets: inherit`
+      expect(problems(workflow(call))).toEqual(['runs on the untrusted pool and hands every secret on (secrets: inherit)'])
+    }
+  })
+
   it('takes its pool variables and allowed secrets from the options', () => {
     const text = workflow(`runs-on: \${{ vars.PR_POOL }}\n${SECRET}`)
     expect(problems(text)).toEqual([])
@@ -104,6 +111,7 @@ describe('a job that is not on the pool', () => {
       'runs-on: ubuntu-latest',
       'runs-on: ${{ matrix.os }}\nstrategy:\n  matrix:\n    os: [ubuntu-latest, macos-latest]',
       'runs-on: ${{ vars.CI_RUNNER_LARGE }}',
+      'runs-on: ${{ matrix.os }}\nstrategy:\n  matrix:\n    os: [ubuntu-latest]\n    shard: ${{ fromJSON(needs.plan.outputs.shards) }}',
     ]) {
       expect(problems(workflow(`${runsOn}\nenvironment: production\n${SECRET}`))).toEqual([])
     }
@@ -116,6 +124,9 @@ describe('a job whose runner the file does not settle', () => {
       ['runs-on: ${{ inputs.runner }}', 'inputs'],
       ['runs-on: ${{ github.event.inputs.runner }}', 'github'],
       ['runs-on: ${{ needs.pick.outputs.runner }}', 'needs'],
+      ["runs-on: ${{ github.event['inputs'].runner }}", 'github'],
+      ["runs-on: ${{ github['event'].client_payload.runner }}", 'github'],
+      ['runs-on: ${{ matrix.runner }}\nstrategy:\n  matrix:\n    include: ${{ fromJSON(needs.list.outputs.rows) }}', 'needs'],
       ['runs-on: ${{ vars[github.ref_name] }}', 'vars'],
       ['runs-on: ${{ matrix.runner }}\nstrategy:\n  matrix: ${{ fromJSON(needs.list.outputs.matrix) }}', 'needs'],
     ]) {

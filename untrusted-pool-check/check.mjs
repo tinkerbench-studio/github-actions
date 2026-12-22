@@ -47,7 +47,7 @@ export const references = expression => {
     if (tokens[i + 1] === '.' && /^[A-Za-z_]/.test(tokens[i + 2] ?? '')) name = tokens[i + 2]
     else if (tokens[i + 1] === '[' && tokens[i + 2]?.startsWith("'") && tokens[i + 3] === ']') name = tokens[i + 2].slice(1, -1)
     else if (tokens[i + 1] === '(') return
-    found.push({ context: token.toLowerCase(), name, rest: tokens.slice(i + 1, i + 5).join('') })
+    found.push({ context: token.toLowerCase(), name, rest: tokens.slice(i + 1, i + 7).join('') })
   })
   return found
 }
@@ -69,15 +69,29 @@ const unsettled = refs =>
     ref =>
       ['inputs', 'needs', 'env', 'steps'].includes(ref.context) ||
       (ref.context === 'vars' && ref.name === null) ||
-      (ref.context === 'github' && /^\.event\.(inputs|client_payload)/.test(ref.rest)),
+      (ref.context === 'github' && /^(\.|\[')event('\])?(\.|\[')(inputs|client_payload)/i.test(ref.rest)),
   )
 
-/** 'pool', 'other', or the context that leaves the job unplaced. */
+/**
+ * The parts of a job's matrix that can give `matrix.<key>` its value: that key's own list and its place in each `include` entry, or the
+ * whole of a matrix or an `include` that is itself worked out at run time.
+ */
+const matrixValues = (job, key) => {
+  const matrix = job.strategy?.matrix
+  if (key === null || !isMap(matrix)) return job.strategy
+  const own = name => Object.entries(isMap(name) ? name : {}).find(([other]) => other.toLowerCase() === key.toLowerCase())?.[1]
+  const include = Array.isArray(matrix.include) ? matrix.include.map(entry => (isMap(entry) ? own(entry) : entry)) : matrix.include
+  return [own(matrix), include].filter(part => part !== undefined)
+}
+
+/** 'pool', 'other', or the context that leaves the job unplaced. A call of a reusable workflow is placed by what its `with` hands on. */
 const placement = (job, pool) => {
-  if (job.uses !== undefined) return readsPool(referencesIn(job.with), pool) ? 'pool' : 'other'
-  const refs = referencesIn(job['runs-on'])
-  if (refs.some(ref => ref.context === 'matrix')) refs.push(...referencesIn(job.strategy))
+  const call = job.uses !== undefined
+  const refs = referencesIn(call ? job.with : job['runs-on'])
+  refs.push(...refs.filter(ref => ref.context === 'matrix').flatMap(ref => referencesIn(matrixValues(job, ref.name))))
   if (readsPool(refs, pool)) return 'pool'
+  // What a call hands on may be anything, not only a runner.
+  if (call) return 'other'
   const open = unsettled(refs)
   return open ? open.context : 'other'
 }

@@ -407,7 +407,7 @@ A self-hosted pool that runs pull request code keeps what one job leaves behind 
 
 **It breaks the rule** when it has an `environment:`, or names a secret that is not allowed anywhere in the job or in the workflow's own `env`, which reaches every job. `secrets: inherit`, `toJSON(secrets)` and a secret named at run time are every secret, which no allow-list covers.
 
-A file the action cannot read fails the step too, as does a folder with no workflow in it. The action installs nothing, so [`yaml.mjs`](untrusted-pool-check/yaml.mjs) is its own reader of YAML: it takes what workflows are written in, anchors included, and refuses tags, `? ` keys, `<<` merge keys, directives, a second document and tabs used as indentation.
+A file the action cannot read fails the step too, as does a folder with no workflow in it. The action installs nothing, so [`yaml.mjs`](untrusted-pool-check/yaml.mjs) is its own reader of YAML: it takes what workflows are written in, anchors included, and refuses tags, `? ` keys, `<<` merge keys, directives, a second document, a repeated anchor, the line breaks U+0085, U+2028 and U+2029, and tabs used as indentation.
 
 **What it does not see:** a `runs-on` that names the pool's labels themselves instead of the variable; and a reusable workflow of another repository, which is not read. It reads the files of the checkout, so it guards against mistakes and not against a pull request that edits the workflow running it: keep secrets in environments limited to protected branches for that.
 
