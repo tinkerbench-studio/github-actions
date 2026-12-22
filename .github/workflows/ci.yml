@@ -133,6 +133,9 @@ jobs:
           else
             test "$RAISED" = true -o "$RAISED" = false
           fi
+      # This repository's own workflows, which name no pool variable: the step passes.
+      - if: ${{ steps.tree.outputs.verified != 'true' }}
+        uses: ./untrusted-pool-check
       - if: ${{ steps.tree.outputs.verified != 'true' }}
         uses: ./node-install
       - if: ${{ steps.tree.outputs.verified != 'true' }}

@@ -11,6 +11,7 @@ The GitHub Actions the tinkerbench-studio repositories share. Each began as a sc
 | [`release-version`](release-version/action.yml) | Says whether a push raised a package's version and no tag names it yet, so a workflow can tag, release and publish it | Yes |
 | [`version-check`](version-check/action.yml) | Fails a pull request that changes a version the repository raises after the merge, so two pull requests cannot take the same next version | Yes |
 | [`version-raise`](version-raise/action.yml) | After a merge that changed the paths you name, raises the version in every copy the repository keeps (the minor or major for a `release:minor` or `release:major` label), or with `prerelease` writes `<next version>-<identifier>.<n>`, for the workflow to commit, tag and release | Yes |
+| [`untrusted-pool-check`](untrusted-pool-check/action.yml) | Fails a job that runs on the runner pool for untrusted pull request code and names an environment or a secret | Yes |
 | [`node-install`](node-install/action.yml) | Installs `node_modules` with `npm ci`, or by hard-linking a tree a self-hosted runner already holds | Yes |
 | [`node-install/warm-workerd`](node-install/warm-workerd/action.yml) | Reads workerd's binary through before the tests that start it | Yes |
 
@@ -383,6 +384,32 @@ A repository that holds its releases keeps the last released version on its defa
 | `reason` | both | One line saying why |
 
 `version-check` fails when it cannot find the merge base (check out with `fetch-depth: 0`) or cannot read a copy: a check that cannot tell does not pass. A copy the base did not have, or held in a form the pattern does not match, is one the pull request adds, and passes. `version-raise` raises nothing when it cannot list the files the merge changed, and fails when a copy cannot be read, the copies disagree, the version is not `major.minor.patch`, a `release:` label is unknown, or the labels cannot be read; with `prerelease` it also fails, writing nothing, for a wrong identifier, copies that already hold a prerelease, or tags it cannot list. The logic is in [`version-copies.mjs`](lib/version-copies.mjs), [`check.mjs`](version-check/check.mjs) and [`raise.mjs`](version-raise/raise.mjs), which read nothing themselves.
+
+## untrusted-pool-check
+
+A self-hosted pool that runs pull request code keeps what one job leaves behind for the next, so a job there must hold no secret and name no environment. This action reads every `.yml` and `.yaml` file of the workflows folder and fails the step, naming each file and job that breaks that rule.
+
+```yaml
+- uses: actions/checkout@<commit sha>
+- uses: tinkerbench-studio/github-actions/untrusted-pool-check@<commit sha> # v1.9.0
+  with:
+    pool-variables: CI_RUNNER # the default
+    allowed-secrets: '' # GITHUB_TOKEN is always allowed
+```
+
+| Input | For |
+| --- | --- |
+| `pool-variables` | The names of the repository variables that pick the untrusted pool, one a line or comma-separated; `CI_RUNNER` when left out |
+| `allowed-secrets` | Secrets a job on the pool may name, one a line or comma-separated. `GITHUB_TOKEN` is always allowed |
+| `directory` | The folder of workflow files; `.github/workflows` when left out |
+
+**A job is on the pool** when its `runs-on` reads `vars.<pool variable>`, alone or inside a larger expression (`vars.CI_RUNNER || 'ubuntu-latest'` counts: it can run there), or when `runs-on` reads the job's matrix and the matrix does. A job that calls a reusable workflow is on it when its `with` hands a pool variable on. When `runs-on` takes the runner from something the file does not settle (`inputs`, `needs`, `env`, `steps`, the event's inputs or payload, or a variable named at run time), the job may be on the pool, so it must hold nothing either.
+
+**It breaks the rule** when it has an `environment:`, or names a secret that is not allowed anywhere in the job or in the workflow's own `env`, which reaches every job. `secrets: inherit`, `toJSON(secrets)` and a secret named at run time are every secret, which no allow-list covers.
+
+A file the action cannot read fails the step too, as does a folder with no workflow in it. The action installs nothing, so [`yaml.mjs`](untrusted-pool-check/yaml.mjs) is its own reader of YAML: it takes what workflows are written in, anchors included, and refuses tags, `? ` keys, `<<` merge keys, directives, a second document, a repeated anchor, the line breaks U+0085, U+2028 and U+2029, and tabs used as indentation.
+
+**What it does not see:** a `runs-on` that names the pool's labels themselves instead of the variable; and a reusable workflow of another repository, which is not read. It reads the files of the checkout, so it guards against mistakes and not against a pull request that edits the workflow running it: keep secrets in environments limited to protected branches for that.
 
 ## Releases
 
